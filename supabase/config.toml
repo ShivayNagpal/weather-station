@@ -412,3 +412,20 @@ enabled = true
 # declarative_schema_path = "./database"
 # JSON string passed through to pg-delta SQL formatting.
 # format_options = "{\"keywordCase\":\"upper\",\"indent\":2,\"maxWidth\":80,\"commaStyle\":\"trailing\"}"
+
+# --- Edge Functions -----------------------------------------------------------
+# These blocks are load-bearing. Without them, `supabase functions deploy` applies
+# the CLI default (verify_jwt = true) to every function, which would immediately
+# break the weather station: the ESP32 authenticates with a custom opaque bearer
+# token, not a JWT, so every POST would 401. The station would keep running and
+# quietly fill backlog.json instead of reporting an error anywhere obvious.
+
+[functions.log-weather]
+# Ingest endpoint for the ESP32. Auth is the custom EDGE_FUNCTION_API_SECRET_TOKEN
+# checked inside the function body, so JWT verification must stay off.
+verify_jwt = false
+
+[functions.predict-weather]
+# Invoked only by pg_cron via pg_net, which sends a real key, so leave JWT
+# verification on rather than exposing an unauthenticated write endpoint.
+verify_jwt = true

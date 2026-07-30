@@ -1,0 +1,80 @@
+name: Retrain forecast models
+
+# Twice weekly rather than every N days: a `*/3` day-of-month cron restarts its
+# count at each month boundary, so intervals drift. Mon/Thu is an even ~3-4 days.
+#
+# Cadence rationale: what matters is not the VOLUME of new data (a few days adds
+# well under 1% to nine months) but whether it covers regimes the model has not
+# seen. History starts 2025-10-26, so August through October are still unseen and
+# each new week there is disproportionately informative. Stretch this out once a
+# full annual cycle is banked.
+on:
+  schedule:
+    - cron: '17 3 * * 1,4'   # 03:17 UTC Mon & Thu; off-the-hour to dodge the stampede
+  workflow_dispatch:          # manual trigger after interesting weather
+
+# Never let two retrains publish concurrently -- they would race on
+# model-latest.json and the loser's trees could end up paired with the winner's
+# version label.
+concurrency:
+  group: retrain
+  cancel-in-progress: false
+
+jobs:
+  retrain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: modelling/requirements.txt
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Python dependencies
+        working-directory: modelling
+        run: pip install -r requirements.txt
+
+      # Builds the artifact and applies the baseline gate. Any target that fails to
+      # beat persistence + diurnal climatology is dropped; if every target fails,
+      # export.py exits non-zero and the job stops here without publishing.
+      # Deliberately NOT --upload: parity has to gate publication.
+      - name: Train, gate against baselines, build artifact
+        working-directory: modelling
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: python export.py
+
+      # Proves the Deno scorer the Edge Function runs reproduces LightGBM's Python
+      # predictions. A divergent traversal yields plausible numbers rather than an
+      # error, so nothing downstream would catch it. Non-zero exit fails the job.
+      - name: Verify JS/Python scoring parity
+        run: node scoring/parity.test.mjs
+
+      - name: Publish artifact to Supabase Storage
+        working-directory: modelling
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: python publish.py
+
+      # Kept regardless of outcome: when a retrain is rejected by the gate, these
+      # are the only record of why.
+      - name: Upload artifact and metrics for inspection
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: model-${{ github.sha }}
+          path: |
+            modelling/artifacts/model-latest.json
+            modelling/artifacts/parity_fixture.json
+          retention-days: 30
+          if-no-files-found: warn

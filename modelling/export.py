@@ -39,6 +39,7 @@ from wx.labels import (
     temp_delta_target,
 )
 from wx.models import fit_classifier, fit_regressor
+from wx.publish import upload
 from wx.serialize import classification_target, regression_target
 
 ARTIFACTS = Path(__file__).parent / "artifacts"
@@ -64,34 +65,6 @@ def model_version() -> str:
         return f"{stamp}-nogit"
 
 
-def upload(path: Path, version: str) -> None:
-    """Publish to Supabase Storage under both a versioned and a latest name."""
-    import requests
-
-    url = os.environ["SUPABASE_URL"].rstrip("/")
-    key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
-    if not key:
-        raise RuntimeError(
-            "SUPABASE_SERVICE_ROLE_KEY is required to upload "
-            "(Storage writes cannot use the anon key)"
-        )
-
-    body = path.read_bytes()
-    for name in (f"model-{version}.json", "model-latest.json"):
-        response = requests.post(
-            f"{url}/storage/v1/object/{BUCKET}/{name}",
-            headers={
-                "Authorization": f"Bearer {key}",
-                "Content-Type": "application/json",
-                # Overwrite model-latest.json; the versioned copy is immutable but
-                # upsert keeps a re-run idempotent.
-                "x-upsert": "true",
-            },
-            data=body,
-            timeout=120,
-        )
-        response.raise_for_status()
-        print(f"  uploaded {BUCKET}/{name} ({len(body) / 1024:.0f} KiB)")
 
 
 def main() -> int:

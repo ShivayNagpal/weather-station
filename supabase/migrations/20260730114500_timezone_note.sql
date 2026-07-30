@@ -1,0 +1,36 @@
+-- Document how weather_data.time relates to real UTC, and warn about the trap in
+-- the ingest path.
+--
+-- Verified end to end, against both the deployed log-weather source and the data:
+--
+--   1. The ESP32 sends IST wall-clock labelled with a trailing "Z" that lies.
+--      firmware_v4.ino calls configTime() with a +5:30 offset, then strftime()s
+--      a literal "Z" onto local time.
+--   2. log-weather corrects it on ingest. normalizeTimeToUtcIso() detects the
+--      trailing "Z" and SUBTRACTS 5h30 to recover the real UTC instant.
+--   3. So weather_data.time is genuine UTC. Confirmed twice: max(time) tracks real
+--      UTC to within one 5-minute sensor interval, and the diurnal phase shows no
+--      5.5h discontinuity across the 2025-11-27 log-weather deploy, so the whole
+--      history was ingested under the same convention.
+--
+-- Consequences, recorded so nobody "fixes" a non-problem:
+--   * The `at time zone 'UTC'` pinning in weather_features is correct AND
+--     necessary. extract() on a timestamptz otherwise follows the caller's session
+--     TimeZone, which differs between the Python trainer and the Deno function.
+--   * tod_sin/tod_cos are UTC-based and consistent across training and serving, so
+--     the trees simply learned that UTC hour ~06-07 is local solar noon. No
+--     retrain is needed on account of this.
+--   * Joining external UTC forecast data such as Open-Meteo needs no timestamp
+--     fixup.
+--
+-- TRAP for whoever touches the firmware next:
+-- normalizeTimeToUtcIso branches on `endsWith("Z")`. The obvious "fix", making the
+-- firmware emit true UTC while keeping the Z suffix, lands in the IST branch and
+-- gets 5h30 subtracted a second time, silently shifting every new row by -5.5h.
+-- The Edge Function's own comment is misleading here: its pass-through branch is
+-- only reached by an EXPLICIT numeric offset ("+00:00" or "+05:30"), never by a
+-- bare "Z". Safe options are to leave the firmware and function paired as they
+-- are, or to change both together using an explicit offset.
+
+comment on function public.weather_features is
+  'Derived model features per reading, from `since` (optionally to `until`). Single source of truth shared by training and inference. Leading rows have truncated windows: request at least 25h and use only the final row. weather_data.time is genuine UTC because the firmware sends IST labelled "Z" and log-weather subtracts 5h30 on ingest. Time-of-day features are UTC-based and consistent across training and serving.';

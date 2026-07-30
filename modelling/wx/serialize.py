@@ -106,10 +106,14 @@ def platt_params(calibrated: CalibratedClassifierCV) -> dict[str, float]:
 
 
 def regression_target(
-    model: lgb.LGBMRegressor, horizon_min: int, metrics: dict
+    model: lgb.LGBMRegressor, horizon_min: int, metrics: dict,
+    column: str = "temperature",
 ) -> dict[str, Any]:
     return {
         "kind": "regression",
+        # Which forecasts column this target fills. Declared here so the Edge
+        # Function stays generic instead of inferring it from the target name.
+        "column": column,
         # The model predicts a CHANGE. Inference must add it to the current
         # reading; forgetting to would produce forecasts near 0 degC.
         "output": "delta_celsius",
@@ -122,12 +126,14 @@ def regression_target(
 
 
 def classification_target(
-    calibrated: CalibratedClassifierCV, horizon_min: int, metrics: dict
+    calibrated: CalibratedClassifierCV, horizon_min: int, metrics: dict,
+    column: str = "rain_prob",
 ) -> dict[str, Any]:
     inner = calibrated.calibrated_classifiers_[0].estimator
     booster = inner.booster_
     return {
         "kind": "classification",
+        "column": column,
         "output": "probability",
         "horizon_min": horizon_min,
         "metrics": metrics,

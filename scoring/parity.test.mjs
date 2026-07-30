@@ -12,7 +12,12 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { featureVector, predictTarget } from './score.mjs';
+// Imports the exact module the Edge Function runs, so parity is proven against
+// the deployed scorer rather than a copy of it.
+import {
+  featureVector,
+  predictTarget,
+} from '../supabase/functions/_shared/score.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ARTIFACTS = join(HERE, '..', 'modelling', 'artifacts');
