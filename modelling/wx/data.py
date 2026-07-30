@@ -1,0 +1,173 @@
+"""Fetch derived features from Supabase.
+
+All feature engineering lives in the `weather_features(since)` SQL function, so
+there is deliberately no feature computation here. If you find yourself wanting
+to add a `df["something_new"] = ...` line in this file, add it to the SQL view
+instead -- otherwise the Edge Function that serves predictions will not have it,
+and the model will be fitted on inputs that inference cannot reproduce.
+"""
+
+from __future__ import annotations
+
+import os
+
+import pandas as pd
+import requests
+
+# The feature contract. Order matters: it is what gets baked into the exported
+# model artifact and asserted by the Edge Function before scoring. Adding,
+# removing or reordering anything here requires a retrain.
+FEATURE_COLUMNS: list[str] = [
+    # current conditions
+    "temperature",
+    "humidity",
+    "pressure",
+    "pm_25",
+    "pm_10",
+    "dewpoint",
+    "dewpoint_depression",
+    # temperature history
+    "temp_1h_ago",
+    "temp_3h_ago",
+    "temp_24h_ago",
+    "temp_delta_1h",
+    "temp_delta_3h",
+    "temp_mean_1h",
+    "temp_min_24h",
+    "temp_max_24h",
+    # pressure tendency and variability
+    "pressure_delta_1h",
+    "pressure_delta_3h",
+    "pressure_delta_6h",
+    "pressure_delta_12h",
+    "pressure_delta_24h",
+    "pressure_std_3h",
+    "pressure_std_6h",
+    # humidity
+    "humidity_mean_1h",
+    "humidity_mean_3h",
+    "humidity_mean_6h",
+    "humidity_delta_1h",
+    "humidity_delta_3h",
+    # rain
+    "rain_mm_now",
+    "rain_mm_10m",
+    "rain_mm_30m",
+    "rain_mm_1h",
+    "rain_mm_3h",
+    "rain_mm_6h",
+    "rain_mm_24h",
+    # particulates
+    "pm_25_mean_1h",
+    "pm_25_mean_6h",
+    "pm_10_mean_1h",
+    # cyclical time
+    "tod_sin",
+    "tod_cos",
+    "doy_sin",
+    "doy_cos",
+    # window completeness
+    "obs_count_6h",
+]
+
+# First reading is 2025-10-26. Starting earlier just wastes empty requests.
+HISTORY_START = "2025-10-01T00:00:00Z"
+
+# The widest window in the SQL function is 24h. Anything shorter than this
+# silently returns truncated 12h/24h features rather than erroring.
+MIN_WARMUP = pd.Timedelta("25h")
+
+
+def _credentials() -> tuple[str, str]:
+    url = os.environ.get("SUPABASE_URL")
+    key = os.environ.get("SUPABASE_ANON_KEY")
+    if not url or not key:
+        raise RuntimeError(
+            "SUPABASE_URL and SUPABASE_ANON_KEY must be set (see .env.example)"
+        )
+    return url.rstrip("/"), key
+
+
+# PostgREST caps rows per response (2500 on this project). A chunk must stay
+# comfortably under it: 7 days at 5-minute cadence is at most 2016 rows.
+CHUNK = pd.Timedelta("7D")
+ROW_CAP = 2500
+
+
+def fetch_features(since: str, until: str | None = None) -> pd.DataFrame:
+    """Return derived features from `since` onward, oldest first.
+
+    Fetches bounded time chunks rather than paging with Range/OFFSET. Offsetting
+    does not work here: the window functions are recomputed over the whole slice
+    on every request and the offset grows, so deep pages eventually time out.
+
+    Each chunk is requested with a CHUNK_OVERLAP head start and those leading rows
+    are then discarded, so every row returned has full-depth rolling windows.
+    Chunking without that overlap would silently restart all windows at each
+    boundary -- the same truncation bug, repeated 39 times through the history.
+    """
+    url, key = _credentials()
+    endpoint = f"{url}/rest/v1/rpc/weather_features"
+    headers = {
+        "apikey": key,
+        "Authorization": f"Bearer {key}",
+        "Content-Type": "application/json",
+    }
+
+    start = pd.Timestamp(since).tz_convert("UTC") if pd.Timestamp(since).tzinfo \
+        else pd.Timestamp(since, tz="UTC")
+    end = pd.Timestamp(until, tz="UTC") if until else pd.Timestamp.now(tz="UTC")
+
+    frames: list[pd.DataFrame] = []
+    chunk_start = start
+    while chunk_start < end:
+        chunk_end = min(chunk_start + CHUNK, end)
+
+        response = requests.post(
+            endpoint,
+            headers=headers,
+            json={
+                # Reach back before the chunk so the widest window is filled...
+                "since": (chunk_start - MIN_WARMUP).isoformat(),
+                "until": chunk_end.isoformat(),
+            },
+            timeout=120,
+        )
+        response.raise_for_status()
+        batch = response.json()
+
+        if len(batch) >= ROW_CAP:
+            raise RuntimeError(
+                f"chunk {chunk_start:%Y-%m-%d} hit the {ROW_CAP}-row response cap; "
+                "reduce CHUNK or rows are being silently dropped"
+            )
+
+        if batch:
+            frame = pd.DataFrame(batch)
+            frame["feature_time"] = pd.to_datetime(frame["feature_time"], utc=True)
+            # ...then drop the warmup rows, keeping only this chunk's own span.
+            frames.append(frame[frame["feature_time"] >= chunk_start])
+
+        print(f"    {chunk_start:%Y-%m-%d}  +{len(frames[-1]) if frames else 0:>5,} rows",
+              flush=True)
+        chunk_start = chunk_end
+
+    if not frames:
+        raise RuntimeError(f"weather_features({since!r}) returned no rows")
+
+    df = pd.concat(frames, ignore_index=True)
+    df["feature_time"] = pd.to_datetime(df["feature_time"], utc=True)
+    df = df.sort_values("feature_time").reset_index(drop=True)
+
+    missing = set(FEATURE_COLUMNS) - set(df.columns)
+    if missing:
+        raise RuntimeError(
+            f"feature contract mismatch -- SQL function is missing: {sorted(missing)}"
+        )
+    return df
+
+
+def drop_warmup(df: pd.DataFrame) -> pd.DataFrame:
+    """Discard the leading rows whose rolling windows are truncated."""
+    cutoff = df["feature_time"].min() + MIN_WARMUP
+    return df[df["feature_time"] >= cutoff].reset_index(drop=True)

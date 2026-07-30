@@ -1,0 +1,31 @@
+# macOS
+.DS_Store
+
+# Firmware secrets — WiFi credentials and Supabase token live here, never in the sketch
+secrets.h
+
+# Environment / credentials
+.env
+.env.*
+!.env.example
+
+# Supabase CLI local state
+supabase/.temp/
+supabase/.branches/
+supabase/config.toml.bak
+
+# Python (modelling)
+.venv/
+venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Model artifacts are published to Supabase Storage, not committed
+*.joblib
+*.pkl
+
+# Published model artifacts. Distribution is via Supabase Storage, which keeps
+# an immutable model-<version>.json per release; committing 1 MB of trees on
+# every retrain would just bloat history.
+modelling/artifacts/
