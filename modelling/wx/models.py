@@ -10,6 +10,7 @@ from __future__ import annotations
 import warnings
 
 import lightgbm as lgb
+import numpy as np
 import pandas as pd
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.frozen import FrozenEstimator
@@ -45,10 +46,35 @@ CLASSIFIER_PARAMS = dict(
 )
 
 
+# Share of training rows whose satellite features are blanked.
+#
+# Without this, LightGBM sees no missing satellite values in training and learns
+# splits with missing_type "None". The scorer then does what LightGBM does for
+# such splits -- treats a NaN as 0 -- and a brightness temperature of 0 K reads as
+# the coldest storm top imaginable. A dead satellite feed would make the model
+# forecast heavy rain. Blanking a fraction of rows teaches every satellite split
+# a NaN branch, so a missing feed degrades to station-only behaviour instead.
+SATELLITE_DROPOUT = 0.10
+DROPOUT_SEED = 0
+
+
+def satellite_dropout(df: pd.DataFrame, features: list[str]) -> pd.DataFrame:
+    from wx.data import SATELLITE_COLUMNS
+
+    cols = [c for c in SATELLITE_COLUMNS if c in features]
+    if not cols:
+        return df
+    out = df.copy()
+    blank = np.random.default_rng(DROPOUT_SEED).random(len(out)) < SATELLITE_DROPOUT
+    out.loc[blank, cols] = np.nan
+    return out
+
+
 def fit_regressor(
     train_df: pd.DataFrame, target: str, features: list[str]
 ) -> lgb.LGBMRegressor:
     """Fit with early stopping on a chronological tail of the training data."""
+    train_df = satellite_dropout(train_df, features)
     cut = int(len(train_df) * 0.9)
     fit_part, stop_part = train_df.iloc[:cut], train_df.iloc[cut:]
 
@@ -75,6 +101,7 @@ def fit_classifier(
     Platt scaling (sigmoid) rather than isotonic: the calibration block is only a
     few hundred rows here, where isotonic overfits.
     """
+    train_df = satellite_dropout(train_df, features)
     n = len(train_df)
     fit_part = train_df.iloc[: int(n * 0.75)]
     stop_part = train_df.iloc[int(n * 0.75) : int(n * 0.87)]

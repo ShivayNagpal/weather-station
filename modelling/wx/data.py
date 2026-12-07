@@ -14,6 +14,29 @@ import os
 import pandas as pd
 import requests
 
+# Satellite features, kept as their own list so training can blank them (see
+# satellite_dropout in wx/models.py). Defined by the satellite_frames migration
+# in portfolio/supabase/migrations, computed by weather-station/satellite.
+SATELLITE_COLUMNS: list[str] = [
+    "sat_age_min",
+    "sat_ir_center",
+    "sat_ir_min_25",
+    "sat_ir_min_50",
+    "sat_ir_min_100",
+    "sat_ir_mean_50",
+    "sat_cold235_frac_50",
+    "sat_cold235_frac_100",
+    "sat_cold220_frac_100",
+    "sat_wv62_mean_50",
+    "sat_wv73_mean_50",
+    "sat_split_mean_50",
+    "sat_wvir_diff_max_100",
+    "sat_ir_min_50_delta_1h",
+    "sat_ir_min_50_delta_3h",
+    "sat_cold235_frac_100_delta_1h",
+    "sat_wvir_diff_max_100_delta_1h",
+]
+
 # The feature contract. Order matters: it is what gets baked into the exported
 # model artifact and asserted by the Edge Function before scoring. Adding,
 # removing or reordering anything here requires a retrain.
@@ -68,6 +91,9 @@ FEATURE_COLUMNS: list[str] = [
     "doy_cos",
     # window completeness
     "obs_count_6h",
+    # SatWeave satellite (satellite_frames, joined in weather_features). All NULL
+    # when no frame is 45 min - 3h old; see SATELLITE_COLUMNS below.
+    *SATELLITE_COLUMNS,
 ]
 
 # First reading is 2025-10-26. Starting earlier just wastes empty requests.
