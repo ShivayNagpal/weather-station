@@ -96,3 +96,16 @@ def test_decode_rows_rejects_short_chunk():
     blob = zstandard.ZstdCompressor().compress(np.zeros((2, NLON), "<f4").tobytes())
     with pytest.raises(RuntimeError, match="chunk ended"):
         decode_rows(io.BytesIO(blob), 3)
+
+
+def test_ir_window_is_oriented_and_masks_invalid():
+    from sw.extract import ir_window
+    w = field()
+    w[IR][0, 0] = np.nan
+    w[IR][-1, -1] = 200.0
+    out = ir_window(w, FP)
+    assert out["rows"] == FP.dist_km.shape[0] and out["cols"] == FP.dist_km.shape[1]
+    assert out["k"][0][0] is None and out["k"][-1][-1] == 200.0
+    # Top-left pixel is north-west of the station.
+    assert out["lat0"] > 29.39 and out["lon0"] < 79.45
+    assert out["lat0"] - (out["rows"] - 1) * out["step"] < 29.39
