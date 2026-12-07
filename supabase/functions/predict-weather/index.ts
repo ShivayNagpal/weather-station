@@ -127,6 +127,22 @@ Deno.serve(async (req) => {
 
     const records = [...byHorizon.values()];
 
+    // Satellite features are NULL when no SatWeave frame is 45 min - 3h old
+    // (weather_features). The model handles that -- it was trained with satellite
+    // dropout -- but forecasts quietly lose that skill, so make a dead feed loud.
+    // Usual causes: satellite-ingest.yml failing, or GitHub disabling scheduled
+    // workflows after 60 days without repository activity.
+    const satelliteAgeMin =
+      row.sat_age_min === null || row.sat_age_min === undefined
+        ? null
+        : Math.round(row.sat_age_min);
+    if (satelliteAgeMin === null) {
+      console.warn(
+        "satellite feed stale: no SatWeave frame within 3h of " +
+          `${row.feature_time}; forecasting without satellite features`,
+      );
+    }
+
     // Idempotent: the unique constraint on (generated_at, target_time,
     // model_version) means a retried cron tick, or two ticks landing between
     // readings, cannot double-log the same prediction and skew the metrics.
@@ -145,6 +161,7 @@ Deno.serve(async (req) => {
       feature_age_minutes: Math.round(ageMin * 10) / 10,
       forecasts: records.length,
       horizons_min: records.map((r) => r.horizon_min),
+      satellite_age_min: satelliteAgeMin,
     });
   } catch (err) {
     console.error(err);
