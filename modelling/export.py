@@ -176,7 +176,9 @@ def write_parity_fixture(df: pd.DataFrame, targets: dict[str, dict]) -> None:
     blanked = recent.tail(PARITY_NULL_SATELLITE_ROWS).copy()
     blanked[SATELLITE_COLUMNS] = np.nan
     sample = pd.concat([recent, blanked], ignore_index=True)
-    rows = sample[FEATURE_COLUMNS].where(pd.notna(sample[FEATURE_COLUMNS]), None)
+    # object dtype first: on float columns .where(..., None) puts NaN back, and NaN
+    # is not valid JSON -- the JS side must see null.
+    rows = sample[FEATURE_COLUMNS].astype(object).where(pd.notna(sample[FEATURE_COLUMNS]), None)
 
     fixture = {
         "columns": FEATURE_COLUMNS,
