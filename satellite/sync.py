@@ -21,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 from sw.extract import frame_row
 from sw.reduce import footprint
 from sw.source import list_live_frames
-from sw.store import stored_frames, upsert
+from sw.store import prune_windows, stored_frames, upsert
 
 
 def main() -> int:
@@ -34,13 +34,14 @@ def main() -> int:
     since = (now - timedelta(hours=args.hours)).replace(minute=0, second=0, microsecond=0)
 
     available = [t for t in list_live_frames(after=since - timedelta(hours=1)) if t >= since]
-    have = stored_frames(since, now + timedelta(hours=1))
+    have = stored_frames(since, now + timedelta(hours=1), with_window=True)
     todo = [t for t in available if t not in have]
     newest = max(have | set(available), default=None)
     print(f"{len(available)} frames in bucket since {since:%Y-%m-%d %H:%M}Z, "
           f"{len(have)} stored, {len(todo)} to ingest; newest available "
           f"{newest:%Y-%m-%d %H:%M}Z" if newest else "no frames found", flush=True)
     if not todo:
+        prune_windows(now)
         return 0
 
     fp = footprint()
@@ -49,7 +50,7 @@ def main() -> int:
     def one(t):
         for attempt in range(3):
             try:
-                return frame_row(t, fp)[0]
+                return frame_row(t, fp, keep_window=True)[0]
             except Exception as e:  # noqa: BLE001
                 if attempt == 2:
                     failed.append((t, repr(e)))
@@ -61,6 +62,7 @@ def main() -> int:
 
     if rows:
         upsert(rows)
+    prune_windows(now)
         for r in rows:
             print(f"  {r['frame_time']}  published {r['published_at']}  "
                   f"ir_min_50={r['ir_min_50']}  cold235_frac_100={r['cold235_frac_100']}")
