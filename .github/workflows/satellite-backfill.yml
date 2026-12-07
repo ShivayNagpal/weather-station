@@ -1,11 +1,9 @@
 name: Satellite backfill
 
-# One-off (re-runnable) backfill of SatWeave feature rows, one job per month in
-# parallel. Produces CSV artifacts only: no imagery is kept, and nothing is
-# written to Supabase -- loading satellite_frames is a separate step, taken only
-# if the with/without comparison shows the features help.
-#
-# Needs no secrets: the SatWeave bucket is public.
+# Re-runnable backfill of SatWeave feature rows, one job per month in parallel.
+# No imagery is kept: each month produces a CSV artifact and is upserted into
+# satellite_frames (idempotent). Run it after any REDUCER_VERSION bump; the live
+# trailing window is kept complete by satellite-ingest.yml.
 on:
   workflow_dispatch:
     inputs:
@@ -86,6 +84,12 @@ jobs:
             --out "$out" --workers 16 \
           || python backfill.py --start "${{ matrix.span.start }}" --end "${{ matrix.span.end }}" \
             --out "$out" --workers 8
+
+      - name: Load into satellite_frames
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: python load.py data/frames-${{ matrix.span.name }}.csv
 
       - uses: actions/upload-artifact@v4
         if: always()

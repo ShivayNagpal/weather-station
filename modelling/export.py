@@ -25,10 +25,11 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 from dotenv import load_dotenv
 
-from wx.data import FEATURE_COLUMNS, HISTORY_START, MIN_WARMUP, drop_warmup, fetch_features
+from wx.data import FEATURE_COLUMNS, HISTORY_START, MIN_WARMUP, SATELLITE_COLUMNS, drop_warmup, fetch_features
 from wx.evaluate import evaluate_rain, evaluate_temperature, hourly_rain_frame, report
 from wx.labels import (
     MATCH_TOLERANCE,
@@ -49,6 +50,7 @@ BUCKET = "models"
 # Function must reproduce these Python predictions exactly, or the artifact is not
 # safe to deploy.
 PARITY_ROWS = 200
+PARITY_NULL_SATELLITE_ROWS = 40
 
 
 def model_version() -> str:
@@ -168,7 +170,12 @@ def write_parity_fixture(df: pd.DataFrame, targets: dict[str, dict]) -> None:
     way LightGBM does -- and a subtly wrong traversal produces plausible numbers,
     not errors.
     """
-    sample = df.tail(PARITY_ROWS)
+    # Recent rows, plus copies of some with the satellite features blanked: the
+    # path a dead feed takes through the trees must match too.
+    recent = df.tail(PARITY_ROWS)
+    blanked = recent.tail(PARITY_NULL_SATELLITE_ROWS).copy()
+    blanked[SATELLITE_COLUMNS] = np.nan
+    sample = pd.concat([recent, blanked], ignore_index=True)
     rows = sample[FEATURE_COLUMNS].where(pd.notna(sample[FEATURE_COLUMNS]), None)
 
     fixture = {
@@ -194,7 +201,7 @@ def write_parity_fixture(df: pd.DataFrame, targets: dict[str, dict]) -> None:
 
     path = ARTIFACTS / "parity_fixture.json"
     path.write_text(json.dumps(fixture, separators=(",", ":")))
-    print(f"Wrote {path} ({PARITY_ROWS} rows x {len(fixture['expected'])} targets)")
+    print(f"Wrote {path} ({len(sample)} rows x {len(fixture['expected'])} targets)")
 
 
 # Fitted objects are stashed here so the parity fixture can be generated from the
