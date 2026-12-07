@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import zstandard
 
-from sw.reduce import FEATURES, MIN_VALID_FRAC, footprint, reduce
+from sw.reduce import FEATURES, MIN_VALID_FRAC, SECTORS, footprint, reduce
 from sw.source import BANDS, IR, IR_SPLIT, NLON, WV_MID, WV_UPPER, decode_rows
 
 FP = footprint()
@@ -32,9 +32,9 @@ def test_footprint_centres_on_station():
     # Nearest 0.1 deg pixel to 29.3922 N 79.4522 E is (29.4, 79.5): ~4.7 km away.
     assert FP.row0 + r == 606 and FP.col0 + c == 795
     assert 4 < d[r, c] < 5.5
-    # The window must fully contain the 100 km disc, with every edge outside it.
-    assert d[0, :].min() > 100 and d[-1, :].min() > 100
-    assert d[:, 0].min() > 100 and d[:, -1].min() > 100
+    # The window must fully contain the 150 km sector ring, every edge outside it.
+    assert d[0, :].min() > 150 and d[-1, :].min() > 150
+    assert d[:, 0].min() > 150 and d[:, -1].min() > 150
 
 
 def test_clear_sky_has_no_cold_cloud():
@@ -96,3 +96,26 @@ def test_decode_rows_rejects_short_chunk():
     blob = zstandard.ZstdCompressor().compress(np.zeros((2, NLON), "<f4").tobytes())
     with pytest.raises(RuntimeError, match="chunk ended"):
         decode_rows(io.BytesIO(blob), 3)
+
+
+def test_sectors_follow_compass_bearing():
+    d, sec = FP.dist_km, FP.sector
+    r0, c0 = np.unravel_index(np.argmin(d), d.shape)
+    # Due north is up (smaller row), due east is right (larger col).
+    assert SECTORS[sec[r0 - 10, c0]] == "n"
+    assert SECTORS[sec[r0 + 10, c0]] == "s"
+    assert SECTORS[sec[r0, c0 + 10]] == "e"
+    assert SECTORS[sec[r0, c0 - 10]] == "w"
+    assert SECTORS[sec[r0 - 8, c0 + 8]] == "ne"
+
+
+def test_cold_cloud_lands_in_its_sector_only():
+    w = field()
+    # A cold blob ~90 km south-east of the station.
+    se = (FP.sector == SECTORS.index("se")) & (FP.dist_km > 80) & (FP.dist_km < 100)
+    w[IR][se] = 215.0
+    out = reduce(w, FP)
+    assert out["sec_se_ir_min"] == 215 and out["sec_se_cold235_frac"] > 0
+    for s in SECTORS:
+        if s != "se":
+            assert out[f"sec_{s}_ir_min"] == 290 and out[f"sec_{s}_cold235_frac"] == 0

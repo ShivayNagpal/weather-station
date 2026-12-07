@@ -17,13 +17,21 @@ import numpy as np
 
 from .source import BANDS, GRID_DEG, IR, IR_SPLIT, NLAT, NLON, WV_MID, WV_UPPER
 
-REDUCER_VERSION = 1
+REDUCER_VERSION = 2  # v2: compass-sector features
 
 # Nainital, Kumaon Himalaya, ~2000 m.
 STATION_LAT = 29.3922
 STATION_LON = 79.4522
 
 RADII_KM = (25, 50, 100)
+
+# Compass sectors over an annulus: where nearby cloud sits, not just how much.
+# No wind data is used; LightGBM pairs the sectors with day-of-year itself
+# (monsoon flow from the south-east, winter western disturbances from the west).
+# The inner 25 km is excluded because ir_min_25 already covers it.
+SECTORS = ("n", "ne", "e", "se", "s", "sw", "w", "nw")
+SECTOR_INNER_KM = 25
+SECTOR_OUTER_KM = 150
 
 # Brightness temperatures outside this range are fill or glitches (SatWeave's
 # declared valid_range for the thermal bands).
@@ -55,6 +63,8 @@ FEATURES: tuple[str, ...] = (
     "split_mean_50",
     "wvir_diff_max_100",
     "valid_frac_100",
+    *(f"sec_{s}_ir_min" for s in SECTORS),
+    *(f"sec_{s}_cold235_frac" for s in SECTORS),
 )
 
 
@@ -65,6 +75,7 @@ class Footprint:
     row0: int
     col0: int
     dist_km: np.ndarray  # (rows, cols)
+    sector: np.ndarray   # (rows, cols) index into SECTORS by bearing from the station
 
     @property
     def rows(self) -> slice:
@@ -81,7 +92,7 @@ class Footprint:
 
 
 def footprint(lat: float = STATION_LAT, lon: float = STATION_LON,
-              radius_km: float = max(RADII_KM)) -> Footprint:
+              radius_km: float = SECTOR_OUTER_KM) -> Footprint:
     lon = lon % 360.0
     row_c = round((90.0 - lat) / GRID_DEG)
     col_c = round(lon / GRID_DEG)
@@ -101,7 +112,16 @@ def footprint(lat: float = STATION_LAT, lon: float = STATION_LON,
     a = (np.sin((plat - slat) / 2) ** 2
          + math.cos(slat) * np.cos(plat) * np.sin((plon - slon) / 2) ** 2)
     dist = 2 * EARTH_RADIUS_KM * np.arcsin(np.sqrt(a))
-    return Footprint(row0=row0, col0=col0, dist_km=dist)
+
+    # Initial great-circle bearing from the station, 0 = north, clockwise.
+    dlon = plon - slon
+    bearing = np.degrees(np.arctan2(
+        np.sin(dlon) * np.cos(plat),
+        math.cos(slat) * np.sin(plat) - math.sin(slat) * np.cos(plat) * np.cos(dlon),
+    )) % 360
+    width = 360 / len(SECTORS)
+    sector = (((bearing + width / 2) % 360) // width).astype(int)
+    return Footprint(row0=row0, col0=col0, dist_km=dist, sector=sector)
 
 
 def _valid(a: np.ndarray) -> np.ndarray:
@@ -165,5 +185,11 @@ def reduce(window: dict[str, np.ndarray], fp: Footprint) -> dict[str, float | No
     # inside the 100 km ring.
     both = within[100] & ok_ir & ok_wv6
     out["wvir_diff_max_100"] = stat(np.max, (wv6 - ir)[both])
+
+    ring = (d > SECTOR_INNER_KM) & (d <= SECTOR_OUTER_KM) & ok_ir
+    for k, name in enumerate(SECTORS):
+        vals = ir[ring & (fp.sector == k)]
+        out[f"sec_{name}_ir_min"] = stat(np.min, vals)
+        out[f"sec_{name}_cold235_frac"] = stat(lambda v: (v < COLD_K).mean(), vals)
 
     return out
