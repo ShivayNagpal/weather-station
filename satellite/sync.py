@@ -62,10 +62,10 @@ def main() -> int:
 
     if rows:
         upsert(rows)
-    prune_windows(now)
         for r in rows:
             print(f"  {r['frame_time']}  published {r['published_at']}  "
                   f"ir_min_50={r['ir_min_50']}  cold235_frac_100={r['cold235_frac_100']}")
+    prune_windows(now)
     for t, err in failed:
         print(f"  FAILED {t:%Y-%m-%d %H:%M}: {err}")
     return 1 if failed else 0
