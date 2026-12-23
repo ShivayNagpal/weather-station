@@ -15,9 +15,9 @@ import pandas as pd
 
 # Must exceed the longest forecast horizon. Without it, the last training rows'
 # labels describe weather that falls inside the test period -- the model is
-# effectively shown the answers. 12h covers the 6h temperature horizon with room
+# effectively shown the answers. 48h covers the 24h temperature horizon with room
 # to spare, and costs almost nothing at this data volume.
-DEFAULT_GAP = pd.Timedelta("12h")
+DEFAULT_GAP = pd.Timedelta("48h")
 
 N_SPLITS = 5
 

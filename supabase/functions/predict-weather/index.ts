@@ -11,7 +11,7 @@
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
 // @ts-ignore -- plain JS module, shared verbatim with the Node parity test
-import { assertContract, featureVector, predictTarget } from "../_shared/score.mjs";
+import { assertContract, predictTarget, targetVector } from "../_shared/score.mjs";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -90,7 +90,6 @@ Deno.serve(async (req) => {
     // Fails loudly if the SQL function no longer returns what the model was fitted
     // on, rather than scoring a misaligned vector and returning confident nonsense.
     assertContract(artifact, row);
-    const x = featureVector(row, artifact.feature_contract);
 
     // generated_at is the READING's timestamp, not now(). Two reasons: target
     // instants then land exactly on 5-minute marks so forecast_accuracy can match
@@ -104,7 +103,8 @@ Deno.serve(async (req) => {
     const byHorizon = new Map<number, Record<string, unknown>>();
 
     for (const [name, spec] of Object.entries<any>(artifact.targets)) {
-      let value = predictTarget(spec, x);
+      // Each target reads its own subset of the contract, in its own order.
+      let value = predictTarget(spec, targetVector(artifact, spec, row));
 
       // Regression targets predict a CHANGE; add it back to the current reading.
       if (spec.kind === "regression" && spec.add_to_feature) {
@@ -143,6 +143,20 @@ Deno.serve(async (req) => {
       );
     }
 
+    // Same for WeatherNext: NULL when no run under 48h old is usable. Runs are
+    // usually 7 to 10 h old when first used, so much older means the ingest
+    // (weathernext-ingest.yml in weather-station) has stopped.
+    const weathernextAgeH =
+      row.wn_run_age_h === null || row.wn_run_age_h === undefined
+        ? null
+        : Math.round(row.wn_run_age_h * 10) / 10;
+    if ("wn_run_age_h" in row && (weathernextAgeH === null || weathernextAgeH > 18)) {
+      console.warn(
+        `weathernext feed stale: run age ${weathernextAgeH ?? "none"} h at ` +
+          `${row.feature_time}; temperature forecasts lean on the station alone`,
+      );
+    }
+
     // Idempotent: the unique constraint on (generated_at, target_time,
     // model_version) means a retried cron tick, or two ticks landing between
     // readings, cannot double-log the same prediction and skew the metrics.
@@ -162,6 +176,7 @@ Deno.serve(async (req) => {
       forecasts: records.length,
       horizons_min: records.map((r) => r.horizon_min),
       satellite_age_min: satelliteAgeMin,
+      weathernext_run_age_h: weathernextAgeH,
     });
   } catch (err) {
     console.error(err);

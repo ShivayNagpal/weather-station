@@ -23,7 +23,8 @@ concurrency:
 jobs:
   retrain:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Seven targets with five-fold validation each; +12h and +24h added about half.
+    timeout-minutes: 90
 
     steps:
       - uses: actions/checkout@v4
@@ -46,11 +47,13 @@ jobs:
       # beat persistence + diurnal climatology is dropped; if every target fails,
       # export.py exits non-zero and the job stops here without publishing.
       # Deliberately NOT --upload: parity has to gate publication.
+      # Service role: weather_features() carries WeatherNext values and is not
+      # callable with the anon key.
       - name: Train, gate against baselines, build artifact
         working-directory: modelling
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: python export.py
 
       # Proves the Deno scorer the Edge Function runs reproduces LightGBM's Python
@@ -66,15 +69,14 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: python publish.py
 
-      # Kept regardless of outcome: when a retrain is rejected by the gate, these
-      # are the only record of why.
+      # Kept regardless of outcome: when a retrain is rejected by the gate, this is
+      # the only record of why. Not the parity fixture: its rows hold WeatherNext
+      # values, and this repository's artifacts are public.
       - name: Upload artifact and metrics for inspection
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: model-${{ github.sha }}
-          path: |
-            modelling/artifacts/model-latest.json
-            modelling/artifacts/parity_fixture.json
+          path: modelling/artifacts/model-latest.json
           retention-days: 30
           if-no-files-found: warn
