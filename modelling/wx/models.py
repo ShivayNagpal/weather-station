@@ -70,11 +70,29 @@ def satellite_dropout(df: pd.DataFrame, features: list[str]) -> pd.DataFrame:
     return out
 
 
+# Same idea for WeatherNext: a dead ingest (or a run Earth Engine is late with)
+# leaves every wn_* column NULL, and the model must fall back to the station
+# rather than read NULL as 0. A separate seed, so the two feeds are blanked
+# independently and the model also sees each one missing alone.
+WEATHERNEXT_DROPOUT = 0.10
+WEATHERNEXT_DROPOUT_SEED = 1
+
+
+def weathernext_dropout(df: pd.DataFrame, features: list[str]) -> pd.DataFrame:
+    cols = [c for c in features if c.startswith("wn_")]
+    if not cols:
+        return df
+    out = df.copy()
+    blank = np.random.default_rng(WEATHERNEXT_DROPOUT_SEED).random(len(out)) < WEATHERNEXT_DROPOUT
+    out.loc[blank, cols] = np.nan
+    return out
+
+
 def fit_regressor(
     train_df: pd.DataFrame, target: str, features: list[str]
 ) -> lgb.LGBMRegressor:
     """Fit with early stopping on a chronological tail of the training data."""
-    train_df = satellite_dropout(train_df, features)
+    train_df = weathernext_dropout(satellite_dropout(train_df, features), features)
     cut = int(len(train_df) * 0.9)
     fit_part, stop_part = train_df.iloc[:cut], train_df.iloc[cut:]
 
@@ -101,7 +119,7 @@ def fit_classifier(
     Platt scaling (sigmoid) rather than isotonic: the calibration block is only a
     few hundred rows here, where isotonic overfits.
     """
-    train_df = satellite_dropout(train_df, features)
+    train_df = weathernext_dropout(satellite_dropout(train_df, features), features)
     n = len(train_df)
     fit_part = train_df.iloc[: int(n * 0.75)]
     stop_part = train_df.iloc[int(n * 0.75) : int(n * 0.87)]

@@ -12,7 +12,7 @@ from __future__ import annotations
 import pandas as pd
 
 # Temperature is a point prediction: the value AT t+h.
-TEMP_HORIZONS_H: tuple[int, ...] = (1, 2, 3, 6)
+TEMP_HORIZONS_H: tuple[int, ...] = (1, 2, 3, 6, 12, 24)
 
 # Rain is a window prediction: any rain in (t, t+3h].
 RAIN_HORIZON_H: int = 3

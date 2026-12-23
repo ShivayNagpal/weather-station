@@ -10,7 +10,7 @@ import pandas as pd
 from sklearn.metrics import brier_score_loss, mean_absolute_error
 
 from wx import baselines
-from wx.data import FEATURE_COLUMNS
+from wx.data import RAIN_FEATURES, temperature_features
 from wx.labels import rain_target, temp_delta_target, temp_target
 from wx.models import fit_classifier, fit_regressor
 from wx.validation import describe_split, forward_chaining_splits
@@ -35,10 +35,11 @@ def evaluate_temperature(df: pd.DataFrame, horizon: int, verbose: bool = True) -
 
         # Predict the delta, then add it back to the current reading so error is
         # measured in the same absolute space as the baselines.
-        model = fit_regressor(train_df, delta_target, FEATURE_COLUMNS)
+        features = temperature_features(horizon)
+        model = fit_regressor(train_df, delta_target, features)
         predicted = (
             test_df["temperature"].to_numpy(dtype=float)
-            + model.predict(test_df[FEATURE_COLUMNS])
+            + model.predict(test_df[features])
         )
 
         rows.append({
@@ -76,8 +77,8 @@ def evaluate_rain(df: pd.DataFrame, verbose: bool = True) -> pd.DataFrame:
                 print("      skipped -- too few rain events in this fold")
             continue
 
-        model = fit_classifier(train_df, target, FEATURE_COLUMNS)
-        probs = model.predict_proba(test_df[FEATURE_COLUMNS])[:, 1]
+        model = fit_classifier(train_df, target, RAIN_FEATURES)
+        probs = model.predict_proba(test_df[RAIN_FEATURES])[:, 1]
 
         rows.append({
             "fold": fold,

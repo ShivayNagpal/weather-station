@@ -102,6 +102,19 @@ export function featureVector(row, contract) {
 }
 
 /**
+ * The columns one target reads, in its input order. Artifacts from before
+ * per-target features fed every target the whole contract.
+ */
+export function targetColumns(artifact, spec) {
+  return spec.features ?? artifact.feature_contract.columns;
+}
+
+/** One target's input vector from a feature row. */
+export function targetVector(artifact, spec, row) {
+  return featureVector(row, { columns: targetColumns(artifact, spec) });
+}
+
+/**
  * Verify the feature row the database just returned matches what the model was
  * fitted on. Called before scoring so a changed SQL function fails loudly instead
  * of producing confident nonsense.
@@ -115,12 +128,20 @@ export function assertContract(artifact, row) {
         `absent from weather_features(): ${missing.join(', ')}`
     );
   }
-  for (const spec of Object.values(artifact.targets)) {
-    if (spec.model.n_features > expected.length) {
+  const contract = new Set(expected);
+  for (const [name, spec] of Object.entries(artifact.targets)) {
+    const columns = targetColumns(artifact, spec);
+    const outside = columns.filter((c) => !contract.has(c));
+    if (outside.length) {
       throw new Error(
-        `model ${artifact.version} splits on feature index ` +
-          `${spec.model.n_features - 1} but the contract only has ` +
-          `${expected.length} columns`
+        `model ${artifact.version} target ${name} reads columns outside the ` +
+          `feature contract: ${outside.join(', ')}`
+      );
+    }
+    if (spec.model.n_features > columns.length) {
+      throw new Error(
+        `model ${artifact.version} target ${name} splits on feature index ` +
+          `${spec.model.n_features - 1} but only has ${columns.length} columns`
       );
     }
   }
@@ -129,11 +150,10 @@ export function assertContract(artifact, row) {
 /** Score every target in the artifact against one feature row. */
 export function predictAll(artifact, row) {
   assertContract(artifact, row);
-  const x = featureVector(row, artifact.feature_contract);
 
   const out = {};
   for (const [name, spec] of Object.entries(artifact.targets)) {
-    const value = predictTarget(spec, x);
+    const value = predictTarget(spec, targetVector(artifact, spec, row));
     out[name] =
       spec.kind === 'regression' && spec.add_to_feature
         ? value + row[spec.add_to_feature]

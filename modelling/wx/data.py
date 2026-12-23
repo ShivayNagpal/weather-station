@@ -96,6 +96,50 @@ FEATURE_COLUMNS: list[str] = [
     *SATELLITE_COLUMNS,
 ]
 
+# WeatherNext 3 at the roof (weathernext_runs, joined in weather_features). All
+# NULL when no run under 48 h old is usable; see WEATHERNEXT_DROPOUT in
+# wx/models.py. Raw WeatherNext values are recoverable from these, which is why
+# weather_features() is service-role only.
+WEATHERNEXT_HORIZONS_H: tuple[int, ...] = (1, 2, 3, 6, 12, 24)
+WEATHERNEXT_COMMON: list[str] = [
+    "wn_run_age_h",
+    "wn_temp_gap_now",
+    "wn_temp5_gap_now",
+    "wn_dew_gap_now",
+    "wn_cloud_now",
+    "wn_rain_3h_mean",
+    "wn_rain_3h_p75",
+    "wn_rain_3h_p90",
+    "wn_imerg_3h_mean",
+]
+
+
+def weathernext_horizon_columns(h: int) -> list[str]:
+    """The run's view of the next h hours, for the +h model."""
+    if h not in WEATHERNEXT_HORIZONS_H:
+        raise ValueError(f"weather_features has no WeatherNext columns for +{h}h")
+    return [f"wn_temp_change_{h}", f"wn_temp5_change_{h}", f"wn_dew_change_{h}",
+            f"wn_cloud_change_{h}", f"wn_sun_next_{h}", f"wn_spread_{h}",
+            f"wn_wind_{h}", f"wn_mslp_change_{h}"]
+
+
+WEATHERNEXT_COLUMNS: list[str] = WEATHERNEXT_COMMON + [
+    c for h in WEATHERNEXT_HORIZONS_H for c in weathernext_horizon_columns(h)
+]
+
+# Everything the artifact's models may read, in the order of the feature contract.
+# Each target then names its own subset (target_features), so the +1h model never
+# sees the +24h columns and the rain model sees no WeatherNext at all: in the
+# backtest WeatherNext made rain slightly worse on the live period.
+CONTRACT_COLUMNS: list[str] = FEATURE_COLUMNS + WEATHERNEXT_COLUMNS
+
+
+def temperature_features(h: int) -> list[str]:
+    return FEATURE_COLUMNS + WEATHERNEXT_COMMON + weathernext_horizon_columns(h)
+
+
+RAIN_FEATURES: list[str] = FEATURE_COLUMNS
+
 # First reading is 2025-10-26. Starting earlier just wastes empty requests.
 HISTORY_START = "2025-10-01T00:00:00Z"
 
@@ -105,11 +149,13 @@ MIN_WARMUP = pd.Timedelta("25h")
 
 
 def _credentials() -> tuple[str, str]:
+    # Service role: weather_features() is not callable with the anon key, since
+    # its wn_* columns carry WeatherNext values (see the weathernext migration).
     url = os.environ.get("SUPABASE_URL")
-    key = os.environ.get("SUPABASE_ANON_KEY")
+    key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
     if not url or not key:
         raise RuntimeError(
-            "SUPABASE_URL and SUPABASE_ANON_KEY must be set (see .env.example)"
+            "SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set (see .env.example)"
         )
     return url.rstrip("/"), key
 
@@ -185,7 +231,7 @@ def fetch_features(since: str, until: str | None = None) -> pd.DataFrame:
     df["feature_time"] = pd.to_datetime(df["feature_time"], utc=True)
     df = df.sort_values("feature_time").reset_index(drop=True)
 
-    missing = set(FEATURE_COLUMNS) - set(df.columns)
+    missing = set(CONTRACT_COLUMNS) - set(df.columns)
     if missing:
         raise RuntimeError(
             f"feature contract mismatch -- SQL function is missing: {sorted(missing)}"

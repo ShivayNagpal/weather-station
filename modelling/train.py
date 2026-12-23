@@ -6,7 +6,7 @@ does a learned model beat the trivial baselines? Use export.py to publish.
 
 Usage:
     pip install -r requirements.txt
-    cp .env.example .env    # fill in SUPABASE_URL / SUPABASE_ANON_KEY
+    cp .env.example .env    # fill in SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY
     python train.py
 """
 
@@ -17,7 +17,7 @@ import sys
 
 from dotenv import load_dotenv
 
-from wx.data import FEATURE_COLUMNS, HISTORY_START, drop_warmup, fetch_features
+from wx.data import CONTRACT_COLUMNS, HISTORY_START, drop_warmup, fetch_features
 from wx.evaluate import evaluate_rain, evaluate_temperature, report
 from wx.labels import RAIN_HORIZON_H, TEMP_HORIZONS_H, add_targets
 
@@ -32,7 +32,7 @@ def main() -> int:
 
     print(f"Fetching features from {args.since} ...")
     df = fetch_features(args.since)
-    print(f"  {len(df):,} rows, {len(FEATURE_COLUMNS)} features")
+    print(f"  {len(df):,} rows, {len(CONTRACT_COLUMNS)} feature columns")
     print(f"  {df['feature_time'].min():%Y-%m-%d} .. {df['feature_time'].max():%Y-%m-%d}")
 
     df = drop_warmup(df)

@@ -29,7 +29,8 @@ import numpy as np
 import pandas as pd
 from dotenv import load_dotenv
 
-from wx.data import FEATURE_COLUMNS, HISTORY_START, MIN_WARMUP, SATELLITE_COLUMNS, drop_warmup, fetch_features
+from wx.data import (CONTRACT_COLUMNS, HISTORY_START, MIN_WARMUP, RAIN_FEATURES, SATELLITE_COLUMNS,
+                     WEATHERNEXT_COLUMNS, drop_warmup, fetch_features, temperature_features)
 from wx.evaluate import evaluate_rain, evaluate_temperature, hourly_rain_frame, report
 from wx.labels import (
     MATCH_TOLERANCE,
@@ -51,6 +52,7 @@ BUCKET = "models"
 # safe to deploy.
 PARITY_ROWS = 200
 PARITY_NULL_SATELLITE_ROWS = 40
+PARITY_NULL_WEATHERNEXT_ROWS = 40
 
 
 def model_version() -> str:
@@ -84,7 +86,7 @@ def main() -> int:
     print(f"Fetching features from {args.since} ...")
     df = drop_warmup(fetch_features(args.since))
     df = add_targets(df)
-    print(f"  {len(df):,} rows, {len(FEATURE_COLUMNS)} features")
+    print(f"  {len(df):,} rows, {len(CONTRACT_COLUMNS)} feature columns")
 
     targets: dict[str, dict] = {}
 
@@ -107,8 +109,9 @@ def main() -> int:
 
         delta = temp_delta_target(horizon)
         usable = df[df[delta].notna()].reset_index(drop=True)
-        model = fit_regressor(usable, delta, FEATURE_COLUMNS)
-        targets[name] = regression_target(model, horizon * 60, scores)
+        features = temperature_features(horizon)
+        model = fit_regressor(usable, delta, features)
+        targets[name] = regression_target(model, horizon * 60, scores, features)
         _refit_cache[name] = model
         print(f"    -> included ({model.best_iteration_} trees, "
               f"refit on {len(usable):,} rows)")
@@ -119,9 +122,9 @@ def main() -> int:
     )
     if passed or args.skip_gate:
         usable = hourly_rain_frame(df)
-        clf = fit_classifier(usable, rain_target(), FEATURE_COLUMNS)
+        clf = fit_classifier(usable, rain_target(), RAIN_FEATURES)
         targets[f"rain_{RAIN_HORIZON_H}h"] = classification_target(
-            clf, RAIN_HORIZON_H * 60, scores
+            clf, RAIN_HORIZON_H * 60, scores, RAIN_FEATURES
         )
         _refit_cache[f"rain_{RAIN_HORIZON_H}h"] = clf
         print(f"    -> included (refit on {len(usable):,} hourly rows)")
@@ -141,7 +144,7 @@ def main() -> int:
         # the model's input vector order, not documentation.
         "feature_contract": {
             "sql_function": "weather_features",
-            "columns": FEATURE_COLUMNS,
+            "columns": CONTRACT_COLUMNS,
             "min_warmup_hours": int(MIN_WARMUP.total_seconds() // 3600),
             "match_tolerance_min": int(MATCH_TOLERANCE.total_seconds() // 60),
         },
@@ -170,18 +173,23 @@ def write_parity_fixture(df: pd.DataFrame, targets: dict[str, dict]) -> None:
     way LightGBM does -- and a subtly wrong traversal produces plausible numbers,
     not errors.
     """
-    # Recent rows, plus copies of some with the satellite features blanked: the
-    # path a dead feed takes through the trees must match too.
+    # Recent rows, plus copies of some with the satellite or WeatherNext features
+    # blanked: the path a dead feed takes through the trees must match too.
+    #
+    # This file holds WeatherNext-derived values, so it stays on the runner: it is
+    # not uploaded with the Actions artifacts (this repository is public).
     recent = df.tail(PARITY_ROWS)
-    blanked = recent.tail(PARITY_NULL_SATELLITE_ROWS).copy()
-    blanked[SATELLITE_COLUMNS] = np.nan
-    sample = pd.concat([recent, blanked], ignore_index=True)
+    no_sat = recent.tail(PARITY_NULL_SATELLITE_ROWS).copy()
+    no_sat[SATELLITE_COLUMNS] = np.nan
+    no_wn = recent.head(PARITY_NULL_WEATHERNEXT_ROWS).copy()
+    no_wn[WEATHERNEXT_COLUMNS] = np.nan
+    sample = pd.concat([recent, no_sat, no_wn], ignore_index=True)
     # object dtype first: on float columns .where(..., None) puts NaN back, and NaN
     # is not valid JSON -- the JS side must see null.
-    rows = sample[FEATURE_COLUMNS].astype(object).where(pd.notna(sample[FEATURE_COLUMNS]), None)
+    rows = sample[CONTRACT_COLUMNS].astype(object).where(pd.notna(sample[CONTRACT_COLUMNS]), None)
 
     fixture = {
-        "columns": FEATURE_COLUMNS,
+        "columns": CONTRACT_COLUMNS,
         "rows": rows.to_dict(orient="records"),
         "expected": {},
     }
@@ -192,13 +200,13 @@ def write_parity_fixture(df: pd.DataFrame, targets: dict[str, dict]) -> None:
         if spec["kind"] == "regression":
             booster = _refit_cache[name].booster_
             fixture["expected"][name] = [
-                float(v) for v in booster.predict(sample[FEATURE_COLUMNS])
+                float(v) for v in booster.predict(sample[spec["features"]])
             ]
         else:
             calibrated = _refit_cache[name]
             fixture["expected"][name] = [
                 float(v)
-                for v in calibrated.predict_proba(sample[FEATURE_COLUMNS])[:, 1]
+                for v in calibrated.predict_proba(sample[spec["features"]])[:, 1]
             ]
 
     path = ARTIFACTS / "parity_fixture.json"

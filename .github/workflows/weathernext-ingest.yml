@@ -1,0 +1,72 @@
+name: WeatherNext ingest
+
+# Keeps weathernext_runs complete for the trailing 72h. WeatherNext 3 releases a
+# run every hour, about 7 h after its init time (95% within 8.5 h). weather_features
+# counts a run as usable 45 min after Earth Engine received it, so polling every
+# 15 minutes, off the hour, gives each run two or three chances before then.
+#
+# A late or skipped tick only means the model uses the previous run for a while:
+# sync.py fills every gap in the window on the next run, and the model was trained
+# with WeatherNext dropout. predict-weather logs a warning when the newest usable
+# run is over 18 h old.
+#
+# Logs print run times and counts only (sync.py): this repository is public and
+# WeatherNext data under an hour old may not be republished.
+#
+# Needs, besides the Supabase secrets the satellite ingest uses:
+#   secret   GCP_USER_CREDENTIALS  an application-default credentials file
+#                                  (authorized_user) for a Google account that is
+#                                  approved for WeatherNext; see weathernext/README.md
+#   variable EE_PROJECT            the Cloud project registered for Earth Engine
+on:
+  schedule:
+    - cron: '4,19,34,49 * * * *'
+  workflow_dispatch:
+    inputs:
+      hours:
+        description: 'Trailing window to fill (hours)'
+        default: '72'
+
+concurrency:
+  group: weathernext-ingest
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: weathernext
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: weathernext/requirements.txt
+
+      - run: pip install -r requirements.txt
+
+      # The credential is a user login, which google-github-actions/auth does not
+      # take, so it is written to a private temp file for google.auth.default().
+      - name: Google credentials
+        env:
+          CREDS: ${{ secrets.GCP_USER_CREDENTIALS }}
+        run: |
+          if [ -z "$CREDS" ]; then echo "secret GCP_USER_CREDENTIALS is not set"; exit 1; fi
+          umask 077
+          printf '%s' "$CREDS" > "$RUNNER_TEMP/gcp-adc.json"
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/gcp-adc.json" >> "$GITHUB_ENV"
+
+      - name: Ingest new runs
+        env:
+          EE_PROJECT: ${{ vars.EE_PROJECT }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: python sync.py --hours "${{ inputs.hours || '72' }}"
+
+      - name: Remove credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/gcp-adc.json"

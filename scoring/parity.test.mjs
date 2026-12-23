@@ -15,8 +15,9 @@ import { fileURLToPath } from 'node:url';
 // Imports the exact module the Edge Function runs, so parity is proven against
 // the deployed scorer rather than a copy of it.
 import {
-  featureVector,
+  assertContract,
   predictTarget,
+  targetVector,
 } from '../supabase/functions/_shared/score.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -41,9 +42,8 @@ if (JSON.stringify(contract) !== JSON.stringify(fixture.columns)) {
   process.exit(1);
 }
 
-const vectors = fixture.rows.map((row) =>
-  featureVector(row, artifact.feature_contract)
-);
+// The same checks the Edge Function runs before scoring.
+assertContract(artifact, fixture.rows[0]);
 
 let failed = false;
 
@@ -55,6 +55,8 @@ for (const [name, expected] of Object.entries(fixture.expected)) {
     continue;
   }
 
+  // Built exactly as the Edge Function builds them: this target's own columns.
+  const vectors = fixture.rows.map((row) => targetVector(artifact, spec, row));
   let maxDiff = 0;
   let worstAt = -1;
   for (let i = 0; i < vectors.length; i++) {
