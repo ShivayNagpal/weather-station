@@ -5,6 +5,11 @@ name: WeatherNext ingest
 # counts a run as usable 45 min after Earth Engine received it, so polling every
 # 15 minutes, off the hour, gives each run two or three chances before then.
 #
+# pg_cron in Supabase starts this workflow at the same minutes through the API
+# (portfolio migration 20261223000000_dispatch_ingest_workflows.sql), because
+# GitHub runs scheduled workflows late or not at all; the schedule below is the
+# fallback.
+#
 # A late or skipped tick only means the model uses the previous run for a while:
 # sync.py fills every gap in the window on the next run, and the model was trained
 # with WeatherNext dropout. predict-weather logs a warning when the newest usable

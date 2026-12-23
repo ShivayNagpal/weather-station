@@ -5,6 +5,10 @@ name: Satellite ingest
 # weather_features), so two runs an hour at :31 and :51 -- off the hour, where
 # Actions queues less -- give each frame two chances before it is needed.
 #
+# pg_cron in Supabase starts this workflow at the same minutes through the API
+# (portfolio migration 20261223000000_dispatch_ingest_workflows.sql); the schedule
+# below is the fallback.
+#
 # Scheduled Actions start late and are occasionally skipped. That only makes
 # features a little staler: sync.py fills every gap in the window on the next
 # run, and the model was trained to handle missing satellite data (see
